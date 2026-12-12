@@ -1,1 +1,18 @@
+# Ambientes Python e caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Configuração local e dados sensíveis
+config.json
+apply_session.json
+unlock_session.json
+device_token.json
+state.json
+*.tmp
+logs/
+
+# Arquivos locais do sistema
+.DS_Store
 old
