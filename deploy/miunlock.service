@@ -1,0 +1,21 @@
+[Unit]
+Description=MiUnlockServer (pedido de desbloqueio Xiaomi 24/7)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=miunlock
+WorkingDirectory=/opt/miunlock-server
+Environment=MIUNLOCK_HOME=/var/lib/miunlock
+ExecStart=/opt/miunlock-server/.venv/bin/python -m miunlock_server daemon
+Restart=on-failure
+RestartSec=30
+# endurecimento básico
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/miunlock
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

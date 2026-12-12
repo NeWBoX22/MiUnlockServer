@@ -1,7 +1,0 @@
-<resources>
-    <string name="app_name">MiUnlockApp</string>
-    <string name="channel_status_name">Unlock status</string>
-    <string name="channel_status_desc">Shows the live status of the bootloader unlock watcher</string>
-    <string name="channel_result_name">Unlock results</string>
-    <string name="channel_result_desc">Notifies you when an application succeeds or fails</string>
-</resources>

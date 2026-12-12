@@ -1,0 +1,12 @@
+{
+  "delay_ms": "auto",
+  "proxy": "",
+  "retry_minutes": 15,
+  "stop_when_granted": true,
+  "log_level": "INFO",
+  "notify": {
+    "telegram": { "token": "", "chat_id": "" },
+    "discord_webhook": "",
+    "webhook_url": ""
+  }
+}

@@ -1,142 +1,83 @@
-<div align="center">
+# MiUnlockServer
 
-# MiUnlockApp
+Versão para **VPS 24/7** do app Android MiUnlockApp: automatiza o pedido oficial de
+permissão para desbloquear o bootloader Xiaomi (Mi Community), enviando-o na virada
+do dia em Pequim, e avisa você no Telegram/Discord. Use só com a **sua própria conta**;
+quem decide se concede a permissão é a Xiaomi.
 
-**A companion for applying to unlock a Xiaomi bootloader and for unlocking it straight from a phone.**
+## O que veio do app e o que não veio
 
-[![Русский](https://img.shields.io/badge/README-%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-ff6900)](README_RU.md)
-[![Version](https://img.shields.io/badge/version-1.4-ff6900)](https://github.com/Matvel007/MiUnlockApp/releases)
+| App Android | Aqui |
+|---|---|
+| Login Xiaomi (senha + código e-mail/SMS, QR) | ✅ `login` (terminal; QR em ASCII) |
+| Token do Mi Community + renovação | ✅ renova sozinho pelo passToken (o app pedia novo login) |
+| Medir RTT e calcular antecedência | ✅ `delay_ms: "auto"` |
+| NTP + envio na meia-noite de Pequim | ✅ NTP, espera precisa, conexão TLS aquecida e reaproveitada |
+| Status por token do aparelho (horas de espera) | ✅ opcional (`login --service unlock` + `token set`) |
+| Proxy HTTP | ✅ `proxy` |
+| Notificações | ✅ Telegram, Discord, webhook (o app usava notificação Android) |
+| **Desbloqueio via fastboot/OTG** | ❌ impossível numa VPS (não há USB). Faça num PC com o `fastboot` oficial depois que a permissão sair |
+| Repetir todo dia sem ninguém | ➕ novo: `daemon` |
 
-</div>
+## Instalação (Ubuntu/Debian)
 
-> [!IMPORTANT]
-> MiUnlockApp is an independent app and is not affiliated with Xiaomi. It helps prepare and send the standard application, but Xiaomi decides whether to grant access.
+```bash
+sudo apt install -y python3-venv chrony        # chrony = relógio do sistema sincronizado
+sudo useradd -r -m -d /var/lib/miunlock miunlock
+sudo git clone <seu-repo> /opt/miunlock-server  # ou copie esta pasta
+cd /opt/miunlock-server && sudo python3 -m venv .venv && sudo .venv/bin/pip install -r requirements.txt
+sudo chown -R miunlock: /opt/miunlock-server
+```
 
-## Screenshots
+Dica: o servidor da Xiaomi (`sgp-api.buy.mi.com`) fica em Singapura. Uma VPS em
+Singapura/Hong Kong dá RTT baixo e muito mais precisão no milissegundo.
 
-<div align="center">
-  <img src="Screenshots/Mode%20selection.png" width="160" alt="Mode selection">
-  <img src="Screenshots/Bootloader%20unlock.png" width="160" alt="Bootloader unlock">
-  <img src="Screenshots/Unlock%20settings.png" width="160" alt="Unlock settings">
-  <img src="Screenshots/main.jpg" width="160" alt="Application mode">
-  <img src="Screenshots/settings.jpg" width="160" alt="Settings screen">
-</div>
+## Uso
 
-## What It Does
+```bash
+export MIUNLOCK_HOME=/var/lib/miunlock     # onde ficam sessões (permissão 600) e logs
+sudo -u miunlock -E .venv/bin/python -m miunlock_server login      # senha + código (e-mail ou SMS)
+#   ou: login --qr   (escaneie o QR do terminal com o app Xiaomi)
+sudo -u miunlock -E .venv/bin/python -m miunlock_server check      # RTT + status da conta
+sudo -u miunlock -E .venv/bin/python -m miunlock_server run --dry-run --test-in 20   # ensaio: não envia nada
+```
 
-Two independent modes: **unlock application** and **bootloader unlock**.
+Rodar 24/7:
 
-Unlock mode:
+```bash
+sudo cp deploy/miunlock.service /etc/systemd/system/
+sudo systemctl enable --now miunlock && journalctl -fu miunlock
+```
 
-- Works like a PC: the target phone is connected to this phone over an OTG cable in fastboot.
-- Its own Mi Account session, separate from the application mode.
-- Reads the device token, checks the data wipe, gets the Xiaomi signature and hands it to the bootloader.
-- Asks for confirmation before the irreversible step and logs every stage.
-- Clear status: how many hours are left to wait or which step it stopped at.
+O daemon, a cada dia: renova a sessão → consulta o status → dorme até 10 min antes da
+meia-noite de Pequim → renova, sincroniza NTP, mede o RTT → envia → confere o status real.
+Se a Xiaomi bloquear até uma data, ele dorme até lá; se a conta tiver menos de 30 dias,
+reavisa a cada 6 h; ao detectar a permissão, avisa e encerra (`stop_when_granted`).
 
-Application mode:
+Docker: `docker build -t miunlock . && docker run -d --restart unless-stopped -v miunlock:/data miunlock`
+(faça o `login` antes com `docker run -it -v miunlock:/data miunlock login`).
 
-- Sign in with a Xiaomi Account directly in the app; QR sign-in for the request mode, code sign-in for the unlock mode.
-- Check whether the account is ready for an unlock application.
-- Measure Xiaomi API response time during the check and automatically set a recommended request advance.
-- Wait for the right time and send the application automatically.
-- Optionally route Xiaomi Account sign-in, API checks, and the application request through an HTTP proxy.
-- Stay active in the background with the screen off.
-- Show a live status in notifications, including a stop button.
-- Detailed log of every step with a “Copy full log” button — if something fails, the whole log is one tap away.
-- Switch between Russian and English in the settings of either mode.
-- Keep account details on the device only.
-- Run on both 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM devices.
+## Notificações (`$MIUNLOCK_HOME/config.json`, veja `config.example.json`)
 
-## Install
+Telegram (`token` + `chat_id`), `discord_webhook` ou `webhook_url` (recebe `{"text": ...}`).
+Teste com `notify-test`. Também por variáveis `MIUNLOCK_TELEGRAM_TOKEN`, `MIUNLOCK_DISCORD_WEBHOOK`…
 
-1. Download the latest APK from **Releases**.
-2. Allow installation from the app you used to download the file.
-3. Install and open MiUnlockApp.
+## Status com horas restantes (opcional)
 
-## Compatibility
+O servidor de unlock só informa a espera obrigatória a quem manda o token do aparelho.
+Num PC, com o telefone em fastboot: `fastboot getvar product` e `fastboot getvar token`. Depois:
 
-- Android 8.0 (API 26) or newer.
-- ARM processors: **arm64-v8a** (ARMv8, 64-bit) and **armeabi-v7a** (ARMv7, 32-bit).
-- x86/x86_64 phones are not supported: the APK ships only ARM native libraries.
-- Unlock mode needs USB host (OTG): the target phone is connected to this phone.
+```bash
+python -m miunlock_server login --service unlock          # só senha+código; QR não funciona aqui
+python -m miunlock_server token set --product CODENAME --value "<saída do fastboot>"
+```
 
-## What The Firmware May Warn About
+## Segurança
 
-The app is not distributed through an app store, so MIUI, HyperOS and realme may show warnings. All of them are about installing and background work, not about your data.
+- `$MIUNLOCK_HOME` guarda sessões da sua conta: nunca publique nem commite.
+- Senha e código nunca são salvos nem logados; tokens também não aparecem nos logs.
+- Se usar proxy, o provedor enxerga metadados das conexões à Xiaomi.
 
-- **"App could not be verified" or "risky app".** That is the built-in firmware scanner reacting to a self-signed APK. Install anyway.
-- **"App built for an older version of Android".** Shows up on new firmware, does not block the install.
-- **Autostart.** Off by default: without permission a submitted request will not continue after a phone reboot.
-- **Battery saver.** The firmware may stop background work — then waiting and sending the request never finish.
-- **Notifications.** On Android 13 and newer the permission is asked separately; without it the progress is invisible.
-- **OTG.** On MIUI the OTG switch turns itself off after about 10 minutes — without it the target phone is not detected.
-- **USB access.** When the target phone is connected, the system asks for permission to access the USB device.
+## Testes
 
-## How To Use
-
-The app opens with the mode selection screen.
-
-### Bootloader unlock
-
-1. Pick **Bootloader unlock**.
-2. Sign in to Mi Account — this is a separate session.
-3. Make sure the application is approved (the **Unlock application** mode shows
-   that the account has permission). **Binding works only after approval**: the
-   phone will not accept it before that.
-4. On the target phone, sign in to the **same** account and link it:
-   Settings → Additional settings → Developer options →
-   **Mi Unlock status** → “Add account and device”.
-5. Linking starts a mandatory waiting period on Xiaomi's side. While it runs,
-   **do not add the account on the phone again** — the countdown restarts from
-   scratch. The app shows how many hours are left.
-6. Put the target phone into fastboot (power off, then hold Volume Down and Power).
-7. Connect it to this phone with an OTG cable. **Do this before starting the
-   unlock**: a device connected in advance is detected more reliably.
-8. Tap **Find device** and allow USB access.
-9. Tap **Unlock** and confirm the data wipe.
-
-The account must be linked on the very phone you are unlocking: the
-account-and-device pair is unique, so a link made on another phone does not count.
-
-### Unlock application
-
-1. Open **Settings** and tap **Enable notifications**.
-2. Tap **Disable battery optimization** and allow it.
-3. On Xiaomi phones, also allow Autostart and set battery use to **No restrictions**.
-4. Return to the main screen and sign in to your Xiaomi Account.
-5. Tap **Check** to see the account status.
-6. Optionally configure and test an HTTP proxy in **Settings** before the check.
-7. Tap **Start** when the account is ready.
-8. The app keeps working in the background. The notification shows its current status and lets you stop it at any time.
-
-## Important
-
-- Use the app only with your own Xiaomi Account.
-- Keep your phone connected to the internet while it is waiting.
-- Do not close the app from the recent-apps screen while it is working.
-- The final decision and any waiting period are controlled by Xiaomi.
-- In unlock mode, do not unplug the OTG cable before the operation finishes: the
-  bootloader must receive the signature and the command back to back.
-- Unlocking erases everything on the target phone. Back it up beforehand.
-
-## Privacy
-
-- Your password and one-time verification code are used only while you sign in and are not saved.
-- The app keeps the session needed for the application on your device.
-- If configured, proxy address and credentials are kept locally on the device to use the chosen proxy for Xiaomi API requests.
-- Without a configured proxy, account details are sent only to Xiaomi. A proxy provider can observe connection metadata; use only a proxy you trust.
-
-## Community
-
-Questions, test builds and feedback live in the [4PDA thread](https://4pda.to/forum/index.php?showtopic=1124335). The app has a 4PDA button in the header that opens it.
-
-## License
-
-This project is available under the [MIT License](LICENSE).
-
-<div align="center">
-
-Made for Android with ChatGPT 5.6 Terra and DeepSeek-V4.1 Flash ❤️
-
-</div>
+`pip install pytest && python -m pytest tests` — inclui os vetores de assinatura do app original.
