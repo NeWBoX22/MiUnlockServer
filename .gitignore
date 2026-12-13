@@ -18,3 +18,4 @@ logs/
 oldstatus.json
 discord_state.json
 settings.json
+data/
