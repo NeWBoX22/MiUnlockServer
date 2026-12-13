@@ -1,5 +1,5 @@
 [Unit]
-Description=MiUnlockServer (pedido de desbloqueio Xiaomi 24/7)
+Description=MiUnlockServer (bot do Discord + pedido de desbloqueio Xiaomi 24/7)
 After=network-online.target
 Wants=network-online.target
 
@@ -8,7 +8,7 @@ Type=simple
 User=miunlock
 WorkingDirectory=/opt/miunlock-server
 Environment=MIUNLOCK_HOME=/var/lib/miunlock
-ExecStart=/opt/miunlock-server/.venv/bin/python -m miunlock_server daemon
+ExecStart=/opt/miunlock-server/.venv/bin/python -m miunlock_server bot
 Restart=on-failure
 RestartSec=30
 # endurecimento básico

@@ -4,6 +4,12 @@
   "retry_minutes": 15,
   "stop_when_granted": true,
   "log_level": "INFO",
+  "user_timezone": "America/Fortaleza",
+  "discord_bot": {
+    "token": "",
+    "guild_id": 0,
+    "owner_id": 0
+  },
   "notify": {
     "telegram": { "token": "", "chat_id": "" },
     "discord_webhook": "",

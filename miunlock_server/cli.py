@@ -182,6 +182,15 @@ def cmd_daemon(args, cfg: Config, store: Store) -> int:
     return _runner(args, cfg, store).daemon()
 
 
+def cmd_bot(args, cfg: Config, store: Store) -> int:
+    try:
+        from .discord_bot import run_bot
+    except ImportError:
+        print("Falta o discord.py: pip install -r requirements.txt")
+        return 2
+    return run_bot(cfg, store)
+
+
 def cmd_status(args, cfg: Config, store: Store) -> int:
     apply = store.read("apply_session.json")
     unlock = store.read("unlock_session.json")
@@ -280,6 +289,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("daemon", help="loop 24/7 até a permissão sair")
     s.set_defaults(func=cmd_daemon)
+
+    s = sub.add_parser("bot", help="bot do Discord (setup, status e logs) + envio automático 24/7")
+    s.set_defaults(func=cmd_bot)
 
     s = sub.add_parser("status", help="o que está configurado")
     s.set_defaults(func=cmd_status)

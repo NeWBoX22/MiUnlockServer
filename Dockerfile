@@ -6,4 +6,4 @@ COPY miunlock_server ./miunlock_server
 ENV MIUNLOCK_HOME=/data PYTHONUNBUFFERED=1
 VOLUME /data
 ENTRYPOINT ["python", "-m", "miunlock_server"]
-CMD ["daemon"]
+CMD ["bot"]

@@ -15,4 +15,6 @@ logs/
 
 # Arquivos locais do sistema
 .DS_Store
-old
+oldstatus.json
+discord_state.json
+settings.json

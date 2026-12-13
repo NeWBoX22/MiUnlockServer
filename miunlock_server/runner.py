@@ -17,6 +17,7 @@ from .checker import AccountStatus, check_account
 from .clock import SEC, Clock, format_bj, next_midnight_bj_ns, parse_bj
 from .community import ApplyResult, CommunityClient
 from .config import Config
+from .events import ERROR, INFO, OK, WARN, Reporter
 from .notify import Notifier
 from .passport import LoginRequired, XiaomiError, exchange_bbs
 from .store import Store
@@ -37,12 +38,16 @@ class CycleResult:
     kind: str  # granted | applied | rejected | blocked | too_new | failed | session | stopped
     message: str
     sleep_s: float = 0.0
+    retry_ns: int = 0  # quando a Xiaomi mandou tentar de novo (instante absoluto), se informou
 
 
 class Runner:
     def __init__(self, cfg: Config, store: Store, notifier: Notifier,
-                 dry_run: bool = False, test_in_s: Optional[float] = None) -> None:
+                 dry_run: bool = False, test_in_s: Optional[float] = None,
+                 reporter: Optional[Reporter] = None) -> None:
         self.cfg, self.store, self.notifier = cfg, store, notifier
+        self.reporter = reporter or Reporter()
+        self._last_event_key = ""
         self.dry_run, self.test_in_s = dry_run, test_in_s
         self.clock = Clock(cfg.ntp_servers)
         self.stop = threading.Event()
@@ -51,13 +56,17 @@ class Runner:
     def apply_client(self, force: bool = False) -> CommunityClient:
         sess = self.store.read("apply_session.json")
         if not sess or not sess.get("passport"):
-            raise SessionExpired("Nenhuma sessão salva. Rode: python -m miunlock_server login")
+            self.reporter.update(session_saved=False, auth="sem sessão")
+            raise SessionExpired("Nenhuma sessão salva. Rode /setup no Discord (ou: python -m miunlock_server login)")
         svc = sess.get("service") or {}
+        self.reporter.update(session_saved=True, uid=str(svc.get("user_id", "")))
         stale = time.time() - svc.get("obtained_at", 0) > TOKEN_MAX_AGE_S
         if force or stale or not svc.get("token"):
             try:
                 fresh = exchange_bbs(sess["passport"], self.cfg.proxy)
             except LoginRequired as exc:
+                self.reporter.update(auth="expirada")
+                self.reporter.event(ERROR, "Sessão expirada", "A Xiaomi pediu login de novo. Use /setup.")
                 raise SessionExpired(str(exc))
             except Exception as exc:
                 if not svc.get("token"):
@@ -70,6 +79,9 @@ class Runner:
                 sess["passport"].update(fresh.get("passport_updates", {}))
                 self.store.write("apply_session.json", sess)
                 log.info("Token do Mi Community renovado")
+                self.reporter.update(auth="autenticado", token_renewed_ns=self.clock.now_ns())
+                self.reporter.event(OK, "Sessão renovada", "Token do Mi Community renovado.")
+        self.reporter.update(auth="autenticado")
         return CommunityClient(svc["token"], svc["device_id"], self.cfg.proxy)
 
     def _unlock_session(self) -> Optional[dict]:
@@ -84,6 +96,8 @@ class Runner:
     def status(self, client: Optional[CommunityClient]) -> AccountStatus:
         unlock = self._unlock_session()
         saved = self.store.read("device_token.json")
+        self.reporter.update(unlock_session=bool(unlock), device_token=bool(saved),
+                             device_product=(saved or {}).get("product", ""))
         by_token = None
         if unlock and saved:
             if saved.get("uid") and saved["uid"] != unlock.get("user_id"):
@@ -94,7 +108,12 @@ class Runner:
         last: Optional[Exception] = None
         for attempt in range(1, 4):
             try:
-                return check_account(client.state if client else None, by_token)
+                st = check_account(client.state if client else None, by_token)
+                self.reporter.update(account_message=st.message, account_source=st.source,
+                                     granted=st.granted, wait_hours=st.wait_hours,
+                                     blocked_deadline=("" if st.can_apply else st.deadline),
+                                     checked_ns=self.clock.now_ns())
+                return st
             except Exception as exc:
                 last = exc
                 log.warning("Consulta de status falhou (%d/3): %s", attempt, exc)
@@ -168,6 +187,9 @@ class Runner:
                 log.info("Janela de envio: %s (Pequim)", format_bj(midnight))
                 self.notifier.once(f"agendado:{midnight}",
                                    f"⏳ Pedido agendado para {format_bj(midnight)[:19]} (Pequim).")
+                self.reporter.update(phase="aguardando a janela", next_send_ns=midnight)
+                self.reporter.event(INFO, "Pedido agendado",
+                                    f"Envio na meia-noite de Pequim: {format_bj(midnight)[:19]} (GMT+8).")
                 if not self._sleep_until(midnight - LEAD_NS):
                     return CycleResult("stopped", "interrompido")
                 self.clock.sync()
@@ -186,6 +208,7 @@ class Runner:
             try:
                 rtts, delay = client.measure()
                 log.info("RTTs: %s ms -> antecedência recomendada %d ms", rtts, delay)
+                self.reporter.update(rtts_ms=rtts)
             except Exception as exc:
                 delay = 500
                 log.warning("Não deu para medir o RTT (%s); usando %d ms", exc, delay)
@@ -193,12 +216,17 @@ class Runner:
         if self.test_in_s is not None:
             target = midnight
         log.info("Envio alvo: %s (Pequim), antecedência %s ms", format_bj(target), delay)
+        self.reporter.update(phase="pronto para enviar", next_send_ns=midnight, target_send_ns=target,
+                             lead_ms=int(delay), ntp_synced=self.clock.synced)
         if not self._wait_until(target, client):
             return CycleResult("stopped", "interrompido")
 
+        self.reporter.update(phase="enviando")
         t_send = self.clock.now_ns()
         result = self._send(client)
         t_recv = self.clock.now_ns()
+        if not self.dry_run:
+            self.reporter.bump_attempt(format_bj(t_send)[:10])
         sent = f"enviado {format_bj(t_send)}, resposta {format_bj(t_recv)} (Pequim)"
         if result.server_ts:
             sent += f", ts do servidor {format_bj(int(result.server_ts) * SEC)[:19]}"
@@ -214,8 +242,14 @@ class Runner:
             elif result.needs_state_check:
                 result.message = f"A Xiaomi não confirmou o pedido. {after.message}"
         message = f"{result.message}\n{sent}"
+        self.reporter.update(last_attempt={"sent_ns": t_send, "received_ns": t_recv, "ok": result.successful,
+                                           "message": result.message, "dry_run": self.dry_run})
         if result.successful:
             return CycleResult("applied", message, 300)
+        # A Xiaomi disse quando tentar de novo? Então dormimos até lá (menos a antecedência), em vez de insistir.
+        retry_ns = parse_bj(result.deadline) if result.deadline else None
+        if retry_ns:
+            return CycleResult("rejected", message, self._until_deadline(result.deadline), retry_ns or 0)
         return CycleResult("rejected", message, 60)
 
     def _send(self, client: CommunityClient) -> ApplyResult:
@@ -247,6 +281,27 @@ class Runner:
         if res.kind in table:
             key, text = table[res.kind]
             self.notifier.once(key, text)
+            self._report(res, key)
+
+    def _report(self, res: CycleResult, key: str) -> None:
+        """Uma linha no histórico (canal #logs) por evento novo; repetições idênticas não fazem spam."""
+        if key == self._last_event_key:
+            return
+        self._last_event_key = key
+        titles = {
+            "granted": (OK, "Permissão concedida"),
+            "applied": (OK, "Pedido enviado"),
+            "rejected": (WARN, "Pedido não aceito"),
+            "blocked": (WARN, "Conta bloqueada até uma data"),
+            "too_new": (WARN, "Conta com menos de 30 dias"),
+            "failed": (ERROR, "Falha"),
+            "session": (ERROR, "Sessão expirada"),
+        }
+        level, title = titles[res.kind]
+        text = res.message
+        if res.retry_ns:
+            text += f"\nNova tentativa a partir de: {format_bj(res.retry_ns)[:19]} (Pequim, GMT+8)"
+        self.reporter.event(level, title, text)
 
     def install_signals(self) -> None:
         def handler(signum, _frame):
@@ -263,11 +318,13 @@ class Runner:
         self._notify(res)
         return res
 
-    def daemon(self) -> int:
-        self.install_signals()
+    def daemon(self, handle_signals: bool = True) -> int:
+        if handle_signals:  # o bot roda o daemon numa thread: lá só o thread principal pode registrar sinais
+            self.install_signals()
         log.info("Daemon iniciado (proxy: %s, antecedência: %s)", "sim" if self.cfg.proxy else "não",
                  self.cfg.delay_ms)
         failures = 0
+        self.reporter.update(daemon_running=True, daemon_started_ns=time.time_ns(), phase="iniciando")
         while not self.stop.is_set():
             try:
                 res = self.run_once()
@@ -280,10 +337,15 @@ class Runner:
             else:
                 failures = 0
             log.info("Ciclo: %s — %s", res.kind, res.message.splitlines()[0] if res.message else "")
+            self.reporter.update(last_cycle=res.kind, last_cycle_message=res.message.splitlines()[0] if res.message else "")
             if res.kind == "granted" and self.cfg.stop_when_granted:
                 log.info("Permissão concedida: encerrando o daemon.")
+                self.reporter.update(daemon_running=False, phase="concluído (permissão concedida)")
                 return 0
             if res.sleep_s > 0:
                 log.info("Próxima checagem em %.0f min", res.sleep_s / 60)
+                self.reporter.update(phase="dormindo até a próxima checagem",
+                                     next_check_ns=self.clock.now_ns() + int(res.sleep_s * SEC))
                 self.stop.wait(res.sleep_s)
+        self.reporter.update(daemon_running=False, phase="parado")
         return 0

@@ -38,6 +38,7 @@ class ApplyResult:
     server_ts: Optional[int] = None
     successful: bool = False
     needs_state_check: bool = False
+    deadline: str = ""  # "tente novamente depois de" (GMT+8), quando a Xiaomi informa
 
 
 def error_message(code: int, fallback: str) -> str:
@@ -98,9 +99,10 @@ def parse_apply(root: dict) -> ApplyResult:
     if result == 1:
         return ApplyResult(1, "Pedido enviado com sucesso", ts, True)
     if result in (2, 4):
-        return ApplyResult(2, f"Erro da conta. Tente novamente depois de {deadline}", ts)
+        return ApplyResult(2, f"Erro da conta. Tente novamente depois de {deadline}", ts, deadline=deadline)
     if result == 3:
-        return ApplyResult(3, f"Limite de pedidos esgotado. Tente novamente depois de {deadline} (GMT+8)", ts)
+        return ApplyResult(3, f"Limite de pedidos esgotado. Tente novamente depois de {deadline} (GMT+8)", ts,
+                           deadline=deadline)
     return ApplyResult(6, f"A Xiaomi não informou o resultado (apply_result={result}). Verificando o status…", ts,
                        needs_state_check=True)
 
